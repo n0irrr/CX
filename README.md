@@ -35,7 +35,7 @@ flowchart LR
 | Cost | Keyword rules classify about 73% of generated issues for free (29% of the hand-written evaluation set, see below); only ambiguous notes reach Bedrock, batched 20 per call with short structured JSON output. Athena uses partition projection and a 1 GB per-query scan cutoff. Optional AWS Budgets alert. |
 | Release safety | Each Lambda has a `live` alias. CodeDeploy shifts 10% of traffic to a new version for 5 minutes, then 100%; a CloudWatch errors alarm on the alias triggers automatic rollback. Before any classifier traffic shifts, a quality gate Lambda scores the new version on 20 labelled notes and fails the deployment below 80% accuracy, catching releases that run cleanly but classify badly. |
 | Observability | Both functions emit CloudWatch Embedded Metric Format counts (valid, quarantined, classified by rules / LLM / fallback). An SNS topic emails alerts when a release trips its errors alarm, when events land in a dead-letter queue, or when more than 5% of uploaded rows are quarantined in a 5-minute window. |
-| Infrastructure | AWS CDK (Python); S3 is private, encrypted, SSL-only. GitHub Actions runs lint, 80 tests (including a fault-injected stream soak test) and `cdk synth` on every push; an optional deploy job (after tests and synth pass) uses OIDC and is off by default. |
+| Infrastructure | AWS CDK (Python); S3 is private, encrypted, SSL-only. GitHub Actions runs lint, 81 tests (including a fault-injected stream soak test) and `cdk synth` on every push; an optional deploy job (after tests and synth pass) uses OIDC and is off by default. |
 
 Root-cause categories: `equipment_defect`, `installation_workmanship`, `design_issue`, `controls_integration`, `documentation`.
 
@@ -94,6 +94,8 @@ python scripts/stream_loadtest.py live --duration 300 --fail-rate 0.2           
 ```
 
 Local run, 10 simulated minutes of 50 sensors (30,265 records) with 5% of puts throttled and 20% of consumer writes failing: 1,630 throttled puts resent with none dropped, 478 of 948 batches partially failed and were retried, none dead-lettered, all 29,386 valid readings stored with no retry duplicates, all 614 bad records quarantined, and 84 issues raised for 84 excursions. Live mode additionally reports throughput, latency percentiles and maximum iterator age from CloudWatch. A smaller version of the local run is part of the test suite.
+
+Live run on the deployed stack (ap-southeast-1, 7 December 2026, one shard, 20 sensors): 5 minutes at 2 Hz put 11,247 records with no throttling; end-to-end latency p50/p90/p99 was 1.2/2.0/2.4 s (the 1 s batching window is most of it) and maximum iterator age 2.6 s. All 10,888 valid readings stored, all 252 bad records quarantined, 27 issues for 27 qualifying excursions. With 20% of consumer writes failing, 2,670 records were retried and still none were lost, all 142 bad records were quarantined and 13 of 13 issues raised, with iterator age peaking at 3.2 s. Deduplication is per batch: a producer duplicate that lands in a later batch is stored twice in `telemetry/` (1 of 107 and 2 of 68 in these runs) but never double counted toward an excursion, so dedupe on `reading_id` in Athena where exact counts matter.
 
 ### Streaming cost
 

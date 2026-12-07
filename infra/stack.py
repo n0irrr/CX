@@ -115,6 +115,8 @@ class CxPipelineStack(Stack):
         bucket.grant_put(classifier, "enriched/*")
         if llm_enabled:
             self._quality_gate(classifier, classifier_deployment)
+            # The alias update starts the canary, which invokes the hook: wait for its invoke grant.
+            classifier_live.node.add_dependency(classifier_deployment.role)
             classifier.add_to_role_policy(
                 iam.PolicyStatement(
                     actions=["bedrock:InvokeModel"],

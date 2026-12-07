@@ -120,3 +120,10 @@ def test_streaming_consumer_handles_failures():
         {"MetricName": "IteratorAge", "Threshold": 60000, "AlarmActions": Match.any_value()},
     )
     t.resource_count_is("AWS::Glue::Table", 4)
+
+
+def test_classifier_alias_waits_for_hook_invoke_grant():
+    t = _template()
+    [alias] = [r for r in t.find_resources("AWS::Lambda::Alias").values() if "Classifier" in str(r)]
+    deps = alias.get("DependsOn", [])
+    assert any("ClassifierDeploymentServiceRole" in d and "Policy" in d for d in deps)

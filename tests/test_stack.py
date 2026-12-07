@@ -1,4 +1,5 @@
 import aws_cdk as cdk
+import pytest
 from aws_cdk.assertions import Match, Template
 
 from infra.stack import CxPipelineStack
@@ -86,6 +87,40 @@ def test_quality_gate_runs_before_classifier_traffic_shift():
     assert not _template(llm_enabled="false").find_resources(
         "AWS::Lambda::Function", {"Properties": {"Handler": "quality_gate.handler"}}
     )
+
+
+def _gates(t: Template) -> dict:
+    return t.find_resources("AWS::Lambda::Function", {"Properties": {"Handler": "quality_gate.handler"}})
+
+
+@pytest.mark.parametrize(
+    ("context", "bedrock", "gated"),
+    [
+        ({"classifier": "ml"}, False, True),
+        ({"classifier": "hybrid"}, True, True),
+        ({"classifier": "hybrid", "llm_enabled": "false"}, False, True),
+    ],
+)
+def test_ml_modes(context, bedrock, gated):
+    t = _template(**context)
+    assert bool(_bedrock_statements(t)) is bedrock
+    assert bool(_gates(t)) is gated
+    t.has_resource_properties(
+        "AWS::Lambda::Function",
+        {
+            "Handler": "classifier.handler",
+            "Environment": {
+                "Variables": Match.object_like(
+                    {"CLASSIFIER_MODE": context["classifier"], "LLM_ENABLED": str(bedrock).lower()}
+                )
+            },
+        },
+    )
+
+
+def test_unknown_classifier_mode_is_rejected():
+    with pytest.raises(ValueError, match="classifier"):
+        _template(classifier="svm")
 
 
 def test_alerts_email_on_failures_and_quarantine_spikes():

@@ -73,6 +73,10 @@ class CxPipelineStack(Stack):
         ctx = self.node.try_get_context
         model_id = ctx("model_id") or "global.amazon.nova-2-lite-v1:0"
         llm_enabled = str(ctx("llm_enabled") or "true").lower() == "true"
+        mode = ctx("classifier") or "llm"
+        if mode not in ("llm", "ml", "hybrid"):
+            raise ValueError(f"classifier must be llm, ml or hybrid, got {mode!r}")
+        uses_bedrock = llm_enabled and mode != "ml"
 
         self.alerts = sns.Topic(self, "Alerts", display_name="CX pipeline alerts")
         if alert_email := ctx("alert_email"):
@@ -101,7 +105,9 @@ class CxPipelineStack(Stack):
             Duration.minutes(5),
             {
                 "MODEL_ID": model_id,
-                "LLM_ENABLED": str(llm_enabled).lower(),
+                "LLM_ENABLED": str(uses_bedrock).lower(),
+                "CLASSIFIER_MODE": mode,
+                "ML_MIN_CONFIDENCE": str(ctx("ml_min_confidence") or "0.6"),
                 "BATCH_SIZE": "20",
                 "CLEAN_PREFIX": "clean/",
                 "ENRICHED_PREFIX": "enriched/",
@@ -113,10 +119,12 @@ class CxPipelineStack(Stack):
         bucket.grant_put(validator, "quarantine/*")
         bucket.grant_read(classifier, "clean/*")
         bucket.grant_put(classifier, "enriched/*")
-        if llm_enabled:
+        # Rules alone cannot pass the gate, so it only runs when a model labels the rule misses.
+        if uses_bedrock or mode != "llm":
             self._quality_gate(classifier, classifier_deployment)
             # The alias update starts the canary, which invokes the hook: wait for its invoke grant.
             classifier_live.node.add_dependency(classifier_deployment.role)
+        if uses_bedrock:
             classifier.add_to_role_policy(
                 iam.PolicyStatement(
                     actions=["bedrock:InvokeModel"],

@@ -109,3 +109,41 @@ def test_direct_invoke_classifies_without_s3(monkeypatch):
     monkeypatch.setattr(classifier, "LLM_ENABLED", False)
     out = classifier.handler({"records": [{"issue_id": "1", "notes": "Loose termination on incomer"}]}, None)
     assert out[0]["category"] == "installation_workmanship"
+
+
+@pytest.fixture
+def mode(monkeypatch):
+    def set_mode(name, min_confidence=0.6):
+        monkeypatch.setattr(classifier, "MODE", name)
+        monkeypatch.setattr(classifier, "ML_MIN_CONFIDENCE", min_confidence)
+
+    return set_mode
+
+
+def test_ml_mode_never_calls_bedrock(mode):
+    mode("ml")
+    bedrock = FakeBedrock(lambda items: "[]")
+    out = classifier.classify(_records("Loose termination", "Unit tripped under load"), bedrock)
+    assert bedrock.calls == 0
+    assert [r["classified_by"] for r in out] == ["rules", "ml"]
+    assert out[1]["category"] in classifier.CATEGORIES
+
+
+def test_hybrid_sends_only_low_confidence_notes_to_bedrock(mode):
+    mode("hybrid", min_confidence=1.01)
+    bedrock = FakeBedrock(lambda items: json.dumps([{"id": i["id"], "category": "design_issue"} for i in items]))
+    out = classifier.classify(_records("Unit tripped under load"), bedrock)
+    assert bedrock.calls == 1
+    assert out[0]["classified_by"] == "llm"
+
+    mode("hybrid", min_confidence=0.0)
+    out = classifier.classify(_records("Unit tripped under load"), bedrock)
+    assert bedrock.calls == 1
+    assert out[0]["classified_by"] == "ml"
+
+
+def test_hybrid_falls_back_to_ml_guess_when_bedrock_output_is_invalid(mode):
+    mode("hybrid", min_confidence=1.01)
+    out = classifier.classify(_records("Unit tripped under load"), FakeBedrock(lambda items: "no"))
+    assert out[0]["classified_by"] == "ml"
+    assert out[0]["category"] in classifier.CATEGORIES

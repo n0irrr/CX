@@ -260,6 +260,7 @@ class CxPipelineStack(Stack):
             shard_count=1,
             retention_period=Duration.hours(24),
             encryption=kinesis.StreamEncryption.MANAGED,
+            removal_policy=RemovalPolicy.DESTROY,  # default is RETAIN, which leaves a billing shard behind
         )
         state = dynamodb.Table(
             self,

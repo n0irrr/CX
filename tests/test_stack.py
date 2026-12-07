@@ -105,6 +105,7 @@ def test_streaming_is_opt_in():
 def test_streaming_consumer_handles_failures():
     t = _template(streaming="true")
     t.has_resource_properties("AWS::Kinesis::Stream", {"ShardCount": 1, "StreamEncryption": Match.any_value()})
+    t.has_resource("AWS::Kinesis::Stream", {"DeletionPolicy": "Delete", "UpdateReplacePolicy": "Delete"})
     t.has_resource_properties("AWS::DynamoDB::Table", {"BillingMode": "PAY_PER_REQUEST"})
     t.has_resource_properties(
         "AWS::Lambda::EventSourceMapping",

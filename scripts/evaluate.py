@@ -55,14 +55,24 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Score the classifier against a hand-labelled set")
     parser.add_argument("--set", type=Path, default=DEFAULT_SET)
     parser.add_argument("--llm", action="store_true", help="send rule misses to Bedrock (needs AWS credentials)")
+    parser.add_argument(
+        "--mode",
+        choices=("llm", "ml", "hybrid"),
+        default="llm",
+        help="ml: local model for rule misses; hybrid: local model, Bedrock below --min-confidence (with --llm)",
+    )
+    parser.add_argument("--min-confidence", type=float, default=classifier.ML_MIN_CONFIDENCE)
     parser.add_argument("--input-price", type=float, default=0.41, help="USD per 1M input tokens")
     parser.add_argument("--output-price", type=float, default=3.39, help="USD per 1M output tokens")
     args = parser.parse_args()
 
     rows = load(args.set)
     classifier.LLM_ENABLED = args.llm
+    classifier.MODE = args.mode
+    classifier.ML_MIN_CONFIDENCE = args.min_confidence
     tracker = UsageTracker(classifier._bedrock()) if args.llm else None
-    report = {"mode": "rules+llm" if args.llm else "rules-only", "model": classifier.MODEL_ID if args.llm else None}
+    stages = ["rules"] + (["ml"] if args.mode != "llm" else []) + (["llm"] if args.llm else [])
+    report = {"mode": "+".join(stages), "model": classifier.MODEL_ID if args.llm else None}
     report |= evaluate(rows, tracker)
 
     if tracker:

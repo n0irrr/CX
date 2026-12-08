@@ -15,4 +15,4 @@ target-version = "py312"
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["infra", "validator", "classifier", "quality_gate", "telemetry", "generate_data", "evaluate", "stream_producer", "stream_loadtest"]
+known-first-party = ["infra", "validator", "classifier", "quality_gate", "telemetry", "generate_data", "evaluate", "stream_producer", "stream_loadtest", "ml_model", "build_training_set", "train_ml"]

@@ -9,6 +9,8 @@ from urllib.parse import unquote_plus
 import boto3
 from botocore.config import Config
 
+import ml_model
+
 CATEGORIES = (
     "equipment_defect",
     "installation_workmanship",
@@ -36,6 +38,9 @@ SYSTEM_PROMPT = (
 
 MODEL_ID = os.environ.get("MODEL_ID", "global.amazon.nova-2-lite-v1:0")
 LLM_ENABLED = os.environ.get("LLM_ENABLED", "true").lower() == "true"
+# llm: rules then Bedrock. ml: rules then the local model. hybrid: rules, local model, Bedrock for low-confidence notes.
+MODE = os.environ.get("CLASSIFIER_MODE", "llm")
+ML_MIN_CONFIDENCE = float(os.environ.get("ML_MIN_CONFIDENCE", "0.6"))
 BATCH_SIZE = int(os.environ.get("BATCH_SIZE", "20"))
 LLM_CONCURRENCY = int(os.environ.get("LLM_CONCURRENCY", "4"))
 CLEAN_PREFIX = os.environ.get("CLEAN_PREFIX", "clean/")
@@ -109,11 +114,27 @@ def classify(records: list[dict], client=None) -> list[dict]:
         else:
             pending.append(r)
 
+    ml_guess = {}
+    if MODE in ("ml", "hybrid") and pending:
+        model, unsure = ml_model.load(), []
+        for r in pending:
+            label, confidence = model.predict(r["notes"])
+            if MODE == "ml" or not LLM_ENABLED or confidence >= ML_MIN_CONFIDENCE:
+                r |= {"category": label, "classified_by": "ml"}
+            else:
+                ml_guess[r["issue_id"]] = label
+                unsure.append(r)
+        pending = unsure
+
     if pending:
         labels = llm_classify(pending, client) if LLM_ENABLED else {}
         for r in pending:
-            category = labels.get(r["issue_id"])
-            r |= {"category": category or "unclassified", "classified_by": "llm" if category else "fallback"}
+            if category := labels.get(r["issue_id"]):
+                r |= {"category": category, "classified_by": "llm"}
+            elif guess := ml_guess.get(r["issue_id"]):
+                r |= {"category": guess, "classified_by": "ml"}
+            else:
+                r |= {"category": "unclassified", "classified_by": "fallback"}
     return records
 
 
@@ -129,7 +150,7 @@ def process(bucket: str, key: str) -> dict:
         ContentType="application/x-ndjson",
     )
 
-    counts = {m: sum(r["classified_by"] == m for r in records) for m in ("rules", "llm", "fallback")}
+    counts = {m: sum(r["classified_by"] == m for r in records) for m in ("rules", "ml", "llm", "fallback")}
     _emit_metrics(counts)
     return {"key": out_key, **counts}
 
@@ -157,6 +178,7 @@ def _emit_metrics(counts: dict[str, int]) -> None:
                 },
                 "Stage": "classifier",
                 "ModelId": MODEL_ID,
+                "Mode": MODE,
                 **names,
             }
         )

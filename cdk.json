@@ -7,6 +7,7 @@
   "context": {
     "model_id": "global.amazon.nova-2-lite-v1:0",
     "llm_enabled": "true",
+    "classifier": "llm",
     "budget_usd": 10
   }
 }

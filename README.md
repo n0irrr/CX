@@ -36,7 +36,7 @@ flowchart LR
 | Cost | Keyword rules classify about 73% of generated issues for free (29% of the hand-written evaluation set, see below); only ambiguous notes reach Bedrock, batched 20 per call (up to 4 calls in flight per file) with short structured JSON output. Hybrid mode cuts Bedrock traffic by about two thirds by letting a local model label the notes it is confident about; ML mode removes Bedrock entirely. Athena uses partition projection and a 1 GB per-query scan cutoff. Optional AWS Budgets alert. |
 | Release safety | Each Lambda has a `live` alias. CodeDeploy shifts 10% of traffic to a new version for 5 minutes, then 100%; a CloudWatch errors alarm on the alias triggers automatic rollback. Before any classifier traffic shifts, a quality gate Lambda scores the new version on 20 labelled notes and fails the deployment below 80% accuracy, catching releases that run cleanly but classify badly. |
 | Observability | Both functions emit CloudWatch Embedded Metric Format counts (valid, quarantined, classified by rules / ML / LLM / fallback, tagged with model and mode). An SNS topic emails alerts when a release trips its errors alarm, when events land in a dead-letter queue, or when more than 5% of uploaded rows are quarantined in a 5-minute window. |
-| Infrastructure | AWS CDK (Python); S3 is private, encrypted, SSL-only. GitHub Actions runs lint, 94 tests (including a fault-injected stream soak test) and `cdk synth` on every push; an optional deploy job (after tests and synth pass) uses OIDC and is off by default. |
+| Infrastructure | AWS CDK (Python); S3 is private, encrypted, SSL-only. GitHub Actions runs lint, 97 tests (including a fault-injected stream soak test and a ground-truth stress run of the batch path) and `cdk synth` on every push; an optional deploy job (after tests and synth pass) uses OIDC and is off by default. |
 
 Root-cause categories: `equipment_defect`, `installation_workmanship`, `design_issue`, `controls_integration`, `documentation`.
 
@@ -85,6 +85,29 @@ PYTHONPATH=scripts python scripts/train_ml.py --train labelled.csv  # your own n
 ```
 
 The training data is the limiting factor: with no real issue logs, the model only knows the phrasing in the templates. The next step would be distillation: have Nova label a few thousand real or paraphrased notes and train on those, so the cheap model learns the expensive one's judgement. SageMaker was considered and rejected for serving: a real-time endpoint bills around the clock (roughly $40 a month for the smallest instance) for a model that runs in under a millisecond inside the existing Lambda.
+
+## Stress testing the batch path
+
+`scripts/stress_data.py` generates large, deliberately messy issue logs together with a manifest of what a correct pipeline should do with every line: the exact quarantine reasons for a bad row, and the true root cause for a clean one. `scripts/stress_test.py` runs the real validator and classifier against those files and checks every decision against the manifest.
+
+| Mess | Examples |
+|---|---|
+| Row level (20% of volume rows by default) | Padded values, enum case (`OPEN`, `ups`), unknown statuses, malformed IDs, five date formats, `NULL`/`N/A`/`TBC` close dates, closure conflicts, blank required fields, rows cut short, unquoted commas spilling into an extra column, exact duplicates and ID collisions, notes at and over the 2,000-character limit, quotes, embedded newlines, emoji and CJK text, NUL bytes, spreadsheet formulas and a prompt injection |
+| File level | UTF-8 BOM with CRLF, reordered columns, header only, empty file, title-case headers, semicolon delimiter, a missing column, and an Excel-style cp1252 export |
+
+```bash
+PYTHONPATH=scripts python scripts/stress_data.py --rows 50000 --chunks 5    # writes data/stress/
+python scripts/stress_test.py local                                          # in memory, ML mode, no AWS
+AWS_PROFILE=cx python scripts/stress_test.py live --only volume_01 excel_cp1252 # deployed stack
+```
+
+Local mode also reports peak memory and an estimate of each run against the Lambda limits (256 MB, which buys about a seventh of a vCPU, so roughly 7x local time), and projects Bedrock calls, cost and duration for LLM and hybrid modes. Live mode uploads the files to `raw/`, waits for `clean/`, `quarantine/` and `enriched/`, compares counts and reasons with the manifest, reports end-to-end latency, checks the dead-letter queues, and deletes what it uploaded unless given `--keep`. It reads the deployed classifier mode from the stack and refuses to run when the projected Bedrock spend is above `--max-cost` (default $0.50).
+
+What the first runs found (10 December 2026):
+
+- **Excel exports crashed the validator.** A cp1252-encoded CSV (Excel's default "CSV" on Windows) raised `UnicodeDecodeError`, so Lambda would retry twice and dead-letter the file. The validator now falls back to cp1252, then latin-1.
+- **Unquoted commas silently truncated notes.** A comma in unquoted notes split them into an extra column that `csv.DictReader` set aside, so the row passed with half its notes. Rows with surplus cells are now quarantined as `schema:extra_fields`.
+- **File size limits.** With both fixes, 300,000 rows (54 MB) were processed with every quarantine decision matching the manifest, but the validator peaked at about 980 MB of Python heap, far over its 256 MB. Memory grows about 3.3 KB per row, so keep files under roughly 50,000 rows at the current setting. In LLM mode the classifier is the tighter limit: about 23% of generated rows miss the rules, and at an assumed 3 s per 20-note Bedrock call with 4 in flight, a file over roughly 30,000 rows would pass its 5-minute timeout, and each retry re-sends the whole file to Bedrock. The fix would be for the validator to split `clean/` output into fixed-size parts so classifier runs stay short and run in parallel.
 
 ## Streaming telemetry (optional)
 
@@ -145,6 +168,8 @@ scripts/build_training_set.py  Synthetic labelled notes for the ML model
 scripts/train_ml.py       Train the ML model and export it to src/classifier/model.json
 scripts/stream_producer.py  Synthetic BMS sensor stream into Kinesis
 scripts/stream_loadtest.py  Load and fault test for the stream, in memory or against AWS
+scripts/stress_data.py    Messy, high-volume issue logs with a ground-truth manifest
+scripts/stress_test.py    Stress test of the batch path, in memory or against AWS
 eval/labelled_notes.csv   Labelled evaluation notes
 dashboard/app.py          Streamlit dashboard on Athena
 tests/                    Unit tests and CDK template assertions

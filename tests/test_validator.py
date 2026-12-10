@@ -1,3 +1,5 @@
+import csv
+import io
 import json
 
 import pytest
@@ -84,3 +86,20 @@ def test_missing_columns_quarantines_whole_file(monkeypatch):
     assert validator.process("bucket", "raw/bad.csv")["valid"] == 0
     quarantine = json.loads(next(v for k, v in s3.objects.items() if k.startswith("quarantine/")))
     assert quarantine["errors"] == ["schema:missing_column:notes"]
+
+
+def test_unquoted_comma_in_notes_is_quarantined():
+    body = _csv([GOOD]) + "\n" + ",".join(GOOD[f] for f in validator.FIELDS) + ",vendor to attend"
+    clean, bad = validator.validate_rows(csv.DictReader(io.StringIO(body)))
+    assert len(clean) == 1 and sorted(bad[0]["errors"]) == ["duplicate:issue_id", "schema:extra_fields"]
+
+
+def test_excel_cp1252_file_is_decoded(monkeypatch):
+    body = _csv([GOOD | {"notes": "Ambient 38°C – unit derated"}]).encode("cp1252")
+    s3 = FakeS3({})
+    s3.get_object = lambda Bucket, Key: {"Body": type("B", (), {"read": lambda _: body})()}
+    monkeypatch.setattr(validator, "_s3", lambda: s3)
+
+    assert validator.process("bucket", "raw/excel.csv")["valid"] == 1
+    clean = json.loads(next(v for k, v in s3.objects.items() if k.startswith("clean/")))
+    assert clean["notes"] == "Ambient 38°C – unit derated"

@@ -77,6 +77,8 @@ def validate_rows(rows) -> tuple[list[dict], list[dict]]:
     clean, bad, seen = [], [], set()
     for line_no, row in enumerate(rows, start=2):
         rec, errors = validate_row(row)
+        if row.get(None):  # csv.DictReader puts surplus cells here, e.g. an unquoted comma splitting the notes
+            errors.append("schema:extra_fields")
         if rec["issue_id"]:
             if rec["issue_id"] in seen:
                 errors.append("duplicate:issue_id")
@@ -89,7 +91,7 @@ def validate_rows(rows) -> tuple[list[dict], list[dict]]:
 
 
 def process(bucket: str, key: str) -> dict:
-    body = _s3().get_object(Bucket=bucket, Key=key)["Body"].read().decode("utf-8-sig")
+    body = _decode(_s3().get_object(Bucket=bucket, Key=key)["Body"].read())
     reader = csv.DictReader(io.StringIO(body))
     missing = sorted(set(FIELDS) - set(reader.fieldnames or []))
 
@@ -111,6 +113,16 @@ def process(bucket: str, key: str) -> dict:
 
     _emit_metrics(valid=len(clean), quarantined=len(bad))
     return {"key": key, "valid": len(clean), "quarantined": len(bad)}
+
+
+def _decode(raw: bytes) -> str:
+    # Excel on Windows saves "CSV" as cp1252 unless told otherwise; latin-1 maps every byte, so nothing crashes.
+    for encoding in ("utf-8-sig", "cp1252"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            pass
+    return raw.decode("latin-1")
 
 
 def handler(event, _context):
